@@ -11,7 +11,12 @@ import { moreInfo } from "./utils";
  */
 export const daysSince = (value: unknown, now: Date = new Date()): number | null => {
     if (value === undefined || value === null || value === '') return null;
-    const date = value instanceof Date ? value : new Date(String(value));
+    // A date-only string such as Planta's '2026-11-07' is a calendar day, not UTC midnight
+    // (new Date() would read it as UTC, which is the previous day west of Greenwich).
+    const dateOnly = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
+    const date = value instanceof Date ? value
+        : dateOnly ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+        : new Date(String(value));
     if (isNaN(date.getTime())) return null;
     const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     return Math.round((startOf(now) - startOf(date)) / 86400000);
