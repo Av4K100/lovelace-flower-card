@@ -129,10 +129,10 @@ ha-card > .header > #name {
   white-space: nowrap;
 }
 #name ha-icon {
-    color: rgb(240, 163, 163);
+    color: var(--error-color, #db4437);
 }
 .header > #species {
-  color: #8c96a5;
+  color: var(--secondary-text-color);
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -140,7 +140,7 @@ ha-card > .header > #name {
 }
 .header-compact > #species {
   line-height: 85%;
-  color: #8c96a5;
+  color: var(--secondary-text-color);
   font-size: 0.8em;
   margin-top: 0px;
   margin-right: 4px;
@@ -198,10 +198,10 @@ ha-card > .header > #name {
   height: 100%;
 }
 .meter > .good {
-  background-color: rgba(43,194,83,1);
+  background-color: var(--success-color, #43a047);
 }
 .meter > .bad {
-  background-color: rgba(240,163,163);
+  background-color: var(--error-color, #db4437);
 }
 .meter > .unavailable {
   background-color: rgba(158,158,158,1);
@@ -343,11 +343,5 @@ ha-card > .header > #name {
   max-width: 100%;
   max-height: 80vh;
   object-fit: contain;
-}
-.image-dialog-caption {
-  margin-top: 8px;
-  text-align: center;
-  color: var(--primary-text-color);
-  font-weight: 500;
 }
 `;

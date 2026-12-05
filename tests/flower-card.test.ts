@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PlantInfo } from '../src/types/flower-card-types';
 import { default_show_bars } from '../src/utils/constants';
-import { isMediaSourceUrl, resolveMediaSource } from '../src/utils/utils';
+import { isMediaSourceUrl, resolveEntityPicture, resolveMediaSource } from '../src/utils/utils';
 import { getEntitySuggestion } from '../src/flower-card';
 
 // hass is unused by the suggestion logic (domain is derived from entityId),
@@ -108,6 +108,12 @@ describe('FlowerCard logic', () => {
       expect(suggestions).not.toBeNull();
       expect(suggestions).toHaveLength(2);
       expect(suggestions!.map((s) => s.label)).toEqual(['Full', 'Compact']);
+    });
+
+    it('should name the variants in the user\'s language', () => {
+      const suggestions = getEntitySuggestion({ language: 'de' } as never, 'plant.tomato');
+
+      expect(suggestions!.map((s) => s.label)).toEqual(['Voll', 'Kompakt']);
     });
 
     it('should target the selected plant entity in every variant', () => {
@@ -385,6 +391,35 @@ describe('FlowerCard logic', () => {
       });
     });
 
+    describe('resolveEntityPicture', () => {
+      it('applies no picture at once when the entity has none', () => {
+        const mockHass = { callWS: vi.fn() };
+        const apply = vi.fn();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        resolveEntityPicture(mockHass as any, undefined, apply);
+        expect(apply).toHaveBeenCalledWith(undefined);
+        expect(mockHass.callWS).not.toHaveBeenCalled();
+      });
+
+      it('applies a plain URL at once, as it is', () => {
+        const mockHass = { callWS: vi.fn() };
+        const apply = vi.fn();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        resolveEntityPicture(mockHass as any, '/local/plant.jpg', apply);
+        expect(apply).toHaveBeenCalledWith('/local/plant.jpg');
+        expect(mockHass.callWS).not.toHaveBeenCalled();
+      });
+
+      it('applies a media-source URL once it is resolved', async () => {
+        const mockHass = { callWS: vi.fn().mockResolvedValue({ url: '/media/local/plant.jpg', mime_type: 'image/jpeg' }) };
+        const apply = vi.fn();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        resolveEntityPicture(mockHass as any, 'media-source://media_source/local/plant.jpg', apply);
+        expect(apply).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(apply).toHaveBeenCalledWith('/media/local/plant.jpg'));
+      });
+    });
+
     describe('resolveMediaSource', () => {
       it('should return original URL if not a media-source URL', async () => {
         const mockHass = { callWS: vi.fn() };
@@ -430,22 +465,11 @@ describe('FlowerCard logic', () => {
 });
 
 describe('getConfigForm name field', () => {
-  const nameField = async (version: string) => {
-    const root = document.createElement('home-assistant') as HTMLElement & { hass?: unknown };
-    root.hass = { config: { version } };
-    document.body.appendChild(root);
+  it('uses the name picker', async () => {
     const { default: FlowerCard } = await import('../src/flower-card');
     const field = FlowerCard.getConfigForm().schema.find((item: { name?: string }) => item.name === 'name');
-    root.remove();
-    return field;
-  };
-
-  it('uses the name picker on HA 2025.11+', async () => {
-    expect(await nameField('2026.11.0')).toEqual({
+    expect(field).toEqual({
       name: 'name', selector: { entity_name: {} }, context: { entity: 'entity' },
     });
-  });
-  it('uses a text field on older HA', async () => {
-    expect(await nameField('2025.10.2')).toEqual({ name: 'name', selector: { text: {} } });
   });
 });

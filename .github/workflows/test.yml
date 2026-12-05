@@ -2,24 +2,22 @@
 name: "Test & Lint"
 
 on:
-  # PRs to main are tested via pull_request; push runs only on main (which the
-  # Auto Release workflow keys on). Previously this ran on every push to every
-  # branch and had no pull_request trigger, so PRs weren't gated on their own
-  # event and unrelated branch pushes ran the full job.
+  # Every PR is tested, also PRs stacked on a feature branch; push runs only on
+  # main, which the Auto Release workflow keys on (by this workflow's name).
   push:
     branches:
       - main
   pull_request:
-    branches:
-      - main
+  schedule:
+    - cron: "0 0 15 * *"
 
 # Least-privilege: this workflow only checks out and builds.
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: "Test & Lint"
+  lint:
+    name: "Lint"
     runs-on: "ubuntu-latest"
     steps:
       - name: "Checkout code"
@@ -37,8 +35,28 @@ jobs:
       - name: "Run linter"
         run: npm run lint
 
+  test:
+    name: "Tests"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout code"
+        uses: actions/checkout@v7
+
+      - name: "Setup Node.js"
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+
+      - name: "Install dependencies"
+        run: npm ci
+
       - name: "Run tests"
         run: npm run test
+
+      # Dates are judged in Home Assistant's zone, so the runner's own zone must not matter
+      - name: "Run tests in other time zones"
+        run: npm run test:zones
 
       - name: "Build"
         run: npm run build

@@ -1,14 +1,22 @@
-import { CSSResult, HTMLTemplateResult, LitElement, html } from 'lit';
+import { CSSResult, HTMLTemplateResult, LitElement, html, nothing } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { HomeAssistant } from 'custom-card-helpers';
 import { style } from './styles';
+import { careButtonStyle, nextCareStyle } from './care/styles';
+import { careClock, careRowIcon, careRowTitle, CareTasksController } from './care/controller';
+import { doneAppearance } from './care/row-actions';
+import { alertClasses, CareRow, Clock, nextCareRows } from './care/model';
 import { DisplayType, EntitySuggestion, ExtraBadge, FlowerCardConfig, HomeAssistantEntity, PlantInfo } from './types/flower-card-types';
 import * as packageJson from '../package.json';
-import { computeCareDialogState, renderAttributes, renderBattery, renderCareInfo, renderCareItems, renderExtraBadges, selectCareInfo } from './utils/attributes';
-import { CARD_NAME, default_show_bars, getCareFields, getPlantAttributes, missingImage } from './utils/constants';
+import './flower-care-card';
+import './flower-care-agenda';
+import { computeCareDialogState, renderAttributes, renderBattery, renderCareDialog, renderCareInfo, renderExtraBadges } from './utils/attributes';
+import { validateExtraBars } from './utils/extra-bars';
+import { CARD_DOCUMENTATION_URL, CARD_NAME, default_show_bars, getCareFields, getPlantAttributes } from './utils/constants';
 import { getHassLanguage, localize } from './localize/localize';
 import { handleNameTap } from './utils/badge-actions';
-import { entityDisplayName, isMediaSourceUrl, nameSelector, resolveMediaSource, shouldEnableImageLightbox } from './utils/utils';
+import { renderImageDialog, renderPlantHeader } from './utils/header';
+import { batteryLevelFields, entityDisplayName, getConfigFormLanguage, nameSelector, resolveEntityPicture, shouldEnableImageLightbox } from './utils/utils';
 
 console.info(
     `%c FLOWER-CARD %c ${packageJson.version}`,
@@ -16,29 +24,20 @@ console.info(
     'color: darkblue; background: white; font-weight: bold;'
 );
 
-const getConfigFormLanguage = (): string => {
-    if (typeof document === 'undefined') return 'en';
-    return document.documentElement?.lang || 'en';
-};
 
-// getConfigForm is static, so it has no hass of its own; read the version from the page
-const getHaVersion = (): string | undefined => {
-    if (typeof document === 'undefined') return undefined;
-    const root = document.querySelector('home-assistant') as (Element & { hass?: HomeAssistant }) | null;
-    return root?.hass?.config?.version;
-};
+// The bars follow live readings, so their plant/get_info is refreshed this often at most
+const READINGS_MAX_AGE_MS = 1000;
 
 // Suggests flower-card in Home Assistant's card picker when a plant entity is
 // selected (HA 2026.6+). Returns null for any non-plant entity so the card only
-// appears where it makes sense. `hass` is part of HA's API contract but unused
-// here, since the domain is derivable from the entity id alone.
+// appears where it makes sense.
 export const getEntitySuggestion = (hass: HomeAssistant, entityId: string): EntitySuggestion[] | null => {
     if (entityId.split('.')[0] !== 'plant') {
         return null;
     }
     return [
-        { label: 'Full', config: { type: `custom:${CARD_NAME}`, entity: entityId } },
-        { label: 'Compact', config: { type: `custom:${CARD_NAME}`, entity: entityId, display_type: DisplayType.Compact } },
+        { label: localize(hass, 'settings_full'), config: { type: `custom:${CARD_NAME}`, entity: entityId } },
+        { label: localize(hass, 'settings_compact'), config: { type: `custom:${CARD_NAME}`, entity: entityId, display_type: DisplayType.Compact } },
     ];
 };
 
@@ -48,9 +47,10 @@ const alreadyListed = (window as any).customCards.some((card: { type: string }) 
 if (!alreadyListed) {
     (window as any).customCards.push({
         type: CARD_NAME,
-        name: 'Flower card',
+        name: localize({ language: getConfigFormLanguage() }, 'card_name'),
         preview: true,
         description: 'Custom flower card for https://github.com/Olen/homeassistant-plant',
+        documentationURL: CARD_DOCUMENTATION_URL,
         getEntitySuggestion,
     });
 }
@@ -71,10 +71,23 @@ export default class FlowerCard extends LitElement {
     private _lastPlantUpdate: string | undefined;
     private _lastEntityPicture: string | undefined;
     private _resolvedImageUrl: string | undefined;
+    // Only with show_next_care: it subscribes to the plant's to-do list
+    private careTasks: CareTasksController | undefined;
 
-    plantinfo: PlantInfo = { result: {} };
+    private ownPlantInfo: PlantInfo = { result: {} };
+
+    /** The bars' readings: the care controller's shared fetch when it runs, else the card's own. */
+    get plantinfo(): PlantInfo {
+        if (this.careTasks === undefined) {
+            return this.ownPlantInfo;
+        }
+        const result = this.careTasks.plantInfo ?? {};
+        return { result: result as PlantInfo['result'] };
+    }
+
     set hass(hass: HomeAssistant) {
         this._hass = hass;
+        this.careTasks?.update(hass, this.config?.entity);
         this.stateObj = this.config?.entity ? hass.states[this.config.entity] : undefined;
 
         // Check if entity_picture changed and needs resolution
@@ -87,7 +100,8 @@ export default class FlowerCard extends LitElement {
             this._resolveEntityPicture(hass, entityPicture);
         }
 
-        // Fork: fetch plant/get_info only when it can matter, so dashboards with many cards
+        // With show_next_care the care controller fetches for the bars too.
+        // Fork: otherwise fetch plant/get_info only when it can matter, so dashboards with many cards
         // (e.g. 100+ in Bubble Card pop-ups) don't send a websocket call per card every second.
         // Fetch once at start; afterwards only while the card is visible, and only when the plant
         // entity has changed or 60 s have passed. Never more than once a second.
@@ -95,7 +109,7 @@ export default class FlowerCard extends LitElement {
         const changed = lastUpdated !== this._lastPlantUpdate;
         const visible = this.isConnected && this.getClientRects().length > 0;
         const due = !this._fetchedOnce || (visible && (changed || Date.now() > this.previousFetchDate + 60000));
-        if (due && Date.now() > this.previousFetchDate + 1000) {
+        if (this.careTasks === undefined && due && Date.now() > this.previousFetchDate + READINGS_MAX_AGE_MS) {
             this._fetchedOnce = true;
             this._lastPlantUpdate = lastUpdated;
             this.previousFetchDate = Date.now();
@@ -105,18 +119,11 @@ export default class FlowerCard extends LitElement {
         }
     }
 
-    private async _resolveEntityPicture(hass: HomeAssistant, entityPicture: string | undefined): Promise<void> {
-        if (!entityPicture) {
-            this._resolvedImageUrl = undefined;
-            return;
-        }
-
-        if (isMediaSourceUrl(entityPicture)) {
-            this._resolvedImageUrl = await resolveMediaSource(hass, entityPicture);
+    private _resolveEntityPicture(hass: HomeAssistant, entityPicture: string | undefined): void {
+        resolveEntityPicture(hass, entityPicture, (url) => {
+            this._resolvedImageUrl = url;
             this.requestUpdate();
-        } else {
-            this._resolvedImageUrl = entityPicture;
-        }
+        });
     }
 
     static getConfigForm() {
@@ -128,7 +135,7 @@ export default class FlowerCard extends LitElement {
                     required: true,
                     selector: { entity: { domain: "plant" } }
                 },
-                nameSelector(getHaVersion()),
+                nameSelector(),
                 {
                     name: "image_entity",
                     selector: { entity: { domain: "image" } }
@@ -137,6 +144,7 @@ export default class FlowerCard extends LitElement {
                     name: "battery_sensor",
                     selector: { entity: { domain: "sensor", device_class: "battery" } }
                 },
+                ...batteryLevelFields(),
                 {
                     type: "expandable",
                     name: "",
@@ -166,6 +174,10 @@ export default class FlowerCard extends LitElement {
                                     options: getCareFields(language)
                                 }
                             }
+                        },
+                        {
+                            name: "show_next_care",
+                            selector: { boolean: {} }
                         }
                     ]
                 },
@@ -204,20 +216,23 @@ export default class FlowerCard extends LitElement {
                     ]
                 }
             ],
-            computeLabel: (schema: { name: string }) => {
+            assertConfig: (config: FlowerCardConfig) => validateExtraBars(config.extra_bars),
+            // Fields left out (entity, name) get HA's own label in the user's language
+            computeLabel: (schema: { name: string }): string | undefined => {
                 const labels: Record<string, string> = {
-                    entity: localize({ language }, 'settings_entity'),
-                    name: localize({ language }, 'settings_display_name'),
                     display_type: localize({ language }, 'settings_display_type'),
                     battery_sensor: localize({ language }, 'settings_battery_sensor'),
+                    battery_warn_level: localize({ language }, 'settings_battery_warn_level'),
+                    battery_ok_level: localize({ language }, 'settings_battery_ok_level'),
                     show_bars: localize({ language }, 'settings_show_bars'),
                     show_care: localize({ language }, 'settings_show_care_info'),
+                    show_next_care: localize({ language }, 'settings_show_next_care'),
                     hide_species: localize({ language }, 'settings_hide_species'),
                     hide_image: localize({ language }, 'settings_hide_image'),
                     hide_units: localize({ language }, 'settings_hide_units'),
                     show_limits: localize({ language }, 'settings_show_limits')
                 };
-                return labels[schema.name] || schema.name;
+                return labels[schema.name];
             }
         };
     }
@@ -249,8 +264,23 @@ export default class FlowerCard extends LitElement {
         if (!config.entity) {
             throw new Error("You need to define an entity");
         }
+        validateExtraBars(config.extra_bars);
 
         this.config = config;
+        this.syncCareTasks();
+    }
+
+    private syncCareTasks(): void {
+        const wanted = this.config?.show_next_care === true;
+        if (wanted && this.careTasks === undefined) {
+            this.careTasks = new CareTasksController(this, 'Flower card', READINGS_MAX_AGE_MS);
+            if (this._hass) {
+                this.careTasks.update(this._hass, this.config?.entity);
+            }
+        } else if (!wanted && this.careTasks !== undefined) {
+            this.careTasks.dispose();
+            this.careTasks = undefined;
+        }
     }
 
     openCareDialog(badge: ExtraBadge): void {
@@ -267,21 +297,7 @@ export default class FlowerCard extends LitElement {
     private renderCareDialog(): HTMLTemplateResult {
         const entity = this.config?.entity;
         const attributes = entity ? this._hass?.states[entity]?.attributes : undefined;
-        const language = getHassLanguage(this._hass);
-        const entries = selectCareInfo(attributes, this._careDialogFields, language);
-        // ha-dialog takes its title from header-title; older HA read heading
-        return html`
-            <ha-dialog
-                open
-                header-title="${this._careDialogTitle}"
-                heading="${this._careDialogTitle}"
-                @closed="${() => this._closeCareDialog()}"
-            >
-                ${entries.length > 0
-                    ? html`<div class="care-info care-info--dialog">${renderCareItems(entries)}</div>`
-                    : html`<div class="care-info-empty">${localize({ language }, 'no_care_info')}</div>`}
-            </ha-dialog>
-        `;
+        return renderCareDialog(this._hass, attributes, this._careDialogFields, this._careDialogTitle, () => this._closeCareDialog());
     }
 
     openImageDialog(): void {
@@ -294,77 +310,96 @@ export default class FlowerCard extends LitElement {
 
     private renderImageDialog(): HTMLTemplateResult {
         const displayName = this.stateObj ? entityDisplayName(this._hass, this.stateObj, this.config?.name) : '';
-        return html`
-            <ha-dialog open @closed="${() => this._closeImageDialog()}">
-                <div class="image-dialog">
-                    <img src="${this._resolvedImageUrl}" alt="${displayName}">
-                    ${displayName ? html`<div class="image-dialog-caption">${displayName}</div>` : ''}
-                </div>
-            </ha-dialog>
-        `;
+        return renderImageDialog(this._resolvedImageUrl, displayName, () => this._closeImageDialog());
+    }
+
+    willUpdate(): void {
+        // A plant that is gone takes its open dialogs with it
+        if (this.config && this._hass && !this.stateObj) {
+            this._careDialogOpen = false;
+            this._imageDialogOpen = false;
+            this.careTasks?.closeDialogs();
+        }
     }
 
     render(): HTMLTemplateResult {
         if (!this.config || !this._hass) return html``;
 
         if (!this.stateObj) {
-            this._careDialogOpen = false;
-            this._imageDialogOpen = false;
             return html`
                 <hui-warning>
-                Entity not available: ${this.config.entity}
+                ${this._hass.localize('ui.panel.lovelace.warning.entity_not_found', { entity: this.config.entity })}
                 </hui-warning>
               `;
         }
         const stateObj = this.stateObj;
 
-        const species = stateObj.attributes.species;
-        const displayName = entityDisplayName(this._hass, stateObj, this.config.name);
         const hideSpecies = this.config.hide_species ?? false;
         const hideImage = this.config.hide_image ?? false;
         const imageLightbox = shouldEnableImageLightbox(hideImage, this._resolvedImageUrl);
-        const headerCssClass = this.config.display_type === DisplayType.Compact ? "header-compact" : "header";
         const haCardCssClass = (this.config.display_type === DisplayType.Compact || hideImage) ? "" : "card-margin-top";
-        const noImageClass = hideImage ? " no-image" : "";
 
         return html`
             <ha-card class="${haCardCssClass}">
-            <div class="${headerCssClass}${noImageClass}" @click="${() =>
-                handleNameTap(this, stateObj.entity_id)}">
-                ${!hideImage ? html`<img
-                    src="${this._resolvedImageUrl || missingImage}"
-                    class="${imageLightbox ? 'has-lightbox' : ''}"
-                    @click="${(e: Event) => {
-                        if (!imageLightbox) return;
-                        e.stopPropagation();
-                        this.openImageDialog();
-                    }}">` : ''}
-                <span id="battery">${renderExtraBadges(this)}${renderBattery(this)}</span>
-                <span id="name"> ${displayName}${stateObj.state.toLowerCase() == "problem"
-                ? html` <ha-icon .icon="mdi:alert-circle-outline"></ha-icon>`
-                : ''}
-                </span>
-                ${!hideSpecies ? html`<span id="species">${species}</span>` : ''}
-            </div>
+            ${renderPlantHeader({
+                hass: this._hass,
+                stateObj,
+                displayType: this.config.display_type,
+                hideImage,
+                hideSpecies,
+                name: this.config.name,
+                imageUrl: this._resolvedImageUrl,
+                badges: html`${renderExtraBadges(this)}${renderBattery(this)}`,
+                imageLightbox,
+                onImageClick: () => this.openImageDialog(),
+                onClick: () => handleNameTap(this, stateObj.entity_id),
+            })}
             <div class="divider"></div>
             ${renderAttributes(this)}
+            ${this.renderNextCare(stateObj)}
             ${renderCareInfo(this)}
             </ha-card>
+            ${this.careTasks === undefined ? nothing : this.careTasks.renderConfirmDialog()}
             ${this._careDialogOpen ? this.renderCareDialog() : html``}
             ${this._imageDialogOpen ? this.renderImageDialog() : html``}
             `;
     }
 
+    private renderNextCareItem(careTasks: CareTasksController, row: CareRow, clock: Clock): HTMLTemplateResult {
+        return html`
+            <div class="next-care-item ${alertClasses(row)}">
+                <ha-icon .icon="${careRowIcon(row)}"></ha-icon>
+                <span>${careRowTitle(this._hass, row)}: ${careTasks.statusText(row, clock)}</span>
+                ${row.done === null ? nothing : html`
+                    <ha-button size="s" appearance="${doneAppearance(row.done)}" @click="${() => careTasks.pressDone(row)}">
+                        ${localize(this._hass, 'care_done')}
+                    </ha-button>`}
+            </div>`;
+    }
+
+    private renderNextCare(stateObj: HomeAssistantEntity): HTMLTemplateResult | typeof nothing {
+        const careTasks = this.careTasks;
+        if (careTasks === undefined || careTasks.care === undefined) {
+            return nothing;
+        }
+        const clock = careClock(this._hass);
+        const rows = nextCareRows(careTasks.rows(stateObj, clock), clock);
+        if (rows.length === 0) {
+            return nothing;
+        }
+        return html`<div class="next-care">${rows.map((row) => this.renderNextCareItem(careTasks, row, clock))}</div>`;
+    }
+
     async get_data(hass: HomeAssistant): Promise<void> {
         try {
-            this.plantinfo = await hass.callWS({
+            this.ownPlantInfo = await hass.callWS({
                 type: "plant/get_info",
                 entity_id: this.config?.entity,
             });
         } catch (err) {
             console.warn(`Flower card: Failed to fetch data for ${this.config?.entity}:`, err);
-            if (!this.plantinfo || !this.plantinfo.result || Object.keys(this.plantinfo.result).length === 0) {
-                this.plantinfo = { result: {} };
+            if (!this.ownPlantInfo || !this.ownPlantInfo.result || Object.keys(this.ownPlantInfo.result).length === 0) {
+                this.ownPlantInfo = { result: {} };
             }
         }
     }
@@ -373,8 +408,13 @@ export default class FlowerCard extends LitElement {
         return 5;
     }
 
-    static get styles(): CSSResult {
-        return style;
+    getGridOptions() {
+        // Below half a section the bars and their values no longer fit
+        return { columns: 12, min_columns: 6, rows: 'auto' };
+    }
+
+    static get styles(): CSSResult[] {
+        return [style, careButtonStyle, nextCareStyle];
     }
 }
 

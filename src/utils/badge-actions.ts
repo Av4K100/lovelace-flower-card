@@ -56,7 +56,7 @@ export const nextDueLabel = (
  * type the frontend supports works, including `perform-action` and `confirmation`.
  * Without it, the badge keeps the existing behaviour and opens more-info.
  */
-export const handleBadgeTap = (card: FlowerCard, badge: ExtraBadge, entityId: string): void => {
+export const handleBadgeTap = (card: HTMLElement, badge: ExtraBadge, entityId: string): void => {
     if (badge.tap_action) {
         fireEvent(card, 'hass-action' as never, {
             config: { entity: entityId, tap_action: badge.tap_action },

@@ -1,6 +1,14 @@
 import { LovelaceCardConfig } from "custom-card-helpers";
 import { HassEntity } from "home-assistant-js-websocket";
 
+export interface ExtraBar {
+    entity: string;   // Any entity with a numeric state
+    name?: string;    // Tooltip name (default: the entity's name)
+    icon?: string;    // Default: the entity's icon, else mdi:gauge
+    min?: number;     // Bar start; red below (default: 0)
+    max?: number;     // Bar end; red above (default: 100)
+}
+
 export interface ExtraBadge {
     type?: string;        // Badge type discriminator (e.g. "care_info")
     fields?: string[];    // care_info: care fields shown in the popup (default: all)
@@ -19,7 +27,7 @@ export interface ExtraBadge {
     next_entity?: string; // Second line: when this is next due, from a date/timestamp entity, e.g. 'next in 3 d', 'due today', '2 d late'
 }
 
-/** One part of a name, composed by Home Assistant (HA 2025.11+). */
+/** One part of a name, composed by Home Assistant. */
 export type EntityNameItem =
     | { type: 'entity' | 'device' | 'area' | 'floor' }
     | { type: 'text'; text: string };
@@ -39,12 +47,45 @@ export interface FlowerCardConfig extends LovelaceCardConfig {
     hide_species?: boolean;
     hide_image?: boolean;
     extra_badges?: ExtraBadge[];
+    extra_bars?: ExtraBar[];
     show_care?: string[];      // selected care_* attribute keys to display (default: none)
+    show_next_care?: boolean;  // one line with the most urgent care tasks (default: false)
     battery_warn_level?: number;   // Below this → red (default: 20)
     battery_ok_level?: number;     // Above this → green (default: 40)
     bar_tap_action?: Record<string, unknown>;                   // Fork: action when any bar is tapped (any HA action); default: more-info
     bar_tap_actions?: Record<string, Record<string, unknown>>;  // Fork: per-bar actions keyed by bar name (moisture, temperature, ...); win over bar_tap_action
     name_tap_action?: Record<string, unknown>;                  // Fork: action when the header (plant name / species) is tapped; default: more-info for the plant
+}
+
+export type CareDisplayType = 'full' | 'folded' | 'compact';
+export const CARE_DISPLAY_TYPES: CareDisplayType[] = ['full', 'folded', 'compact'];
+
+export interface FlowerCareCardConfig extends LovelaceCardConfig {
+    entity: string;
+    display_type?: CareDisplayType;
+    name?: CardName;
+    hide_species?: boolean;
+    hide_image?: boolean;
+    battery_sensor?: string;
+    battery_warn_level?: number;
+    battery_ok_level?: number;
+    extra_badges?: ExtraBadge[];
+    show_care?: string[] | null;   // care areas to show (default: all)
+    show_tasks?: boolean;          // custom task: items from the to-do list (default: true)
+}
+
+export interface FlowerCareAgendaConfig extends LovelaceCardConfig {
+    title?: string;
+    area?: string;
+    floor?: string;
+    label?: string;
+    exclude_label?: string;
+    group_by?: 'due' | 'area';
+    days?: number;
+    show_care?: string[] | null;   // care types to list (default: all four)
+    show_predictions?: boolean;    // default: true
+    show_filters?: boolean;        // default: false
+    show_tasks?: boolean;          // custom task: items from the to-do list (default: true)
 }
 
 export enum DisplayType {
@@ -54,9 +95,9 @@ export enum DisplayType {
 
 // Shape returned to Home Assistant's card picker via `getEntitySuggestion`.
 // `label` distinguishes variants when more than one is offered for an entity.
-export interface EntitySuggestion {
+export interface EntitySuggestion<Config extends LovelaceCardConfig = FlowerCardConfig> {
     label?: string;
-    config: FlowerCardConfig;
+    config: Config;
 }
 
 export interface HomeAssistantEntity extends HassEntity {
@@ -95,6 +136,7 @@ export interface DisplayedAttribute extends Attribute {
     current: number;
     limits: Limits;
     name: string;
+    label?: string;   // Shown instead of the translated reading name (extra bars)
 }
 
 export interface DisplayedAttributes {

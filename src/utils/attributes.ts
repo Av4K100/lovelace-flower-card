@@ -1,11 +1,30 @@
 import { DisplayType, DisplayedAttribute, DisplayedAttributes, ExtraBadge, Limits } from "../types/flower-card-types";
-import { TemplateResult, html } from "lit";
+import { HTMLTemplateResult, TemplateResult, html } from "lit";
+import { HassEntity } from "home-assistant-js-websocket";
 import { FrontendLocaleData, formatNumber } from "custom-card-helpers";
 import { careFields, careIcons, default_show_bars, getCareFields } from "./constants";
 import { getHassLanguage, localize, localizeReading } from "../localize/localize";
-import { entityDisplayName, moreInfo } from "./utils";
+import { entityDisplayName, formatStateNumber, moreInfo, numericState } from "./utils";
 import { handleBadgeTap, handleBarTap, nextDueLabel, relativeDaysLabel } from "./badge-actions";
+import { extraBarAttributes } from "./extra-bars";
+import { onActivateKey } from "../care/row-actions";
 import FlowerCard from "../flower-card";
+
+/** The badge options both cards share. */
+export interface BadgeConfig {
+    battery_sensor?: string;
+    battery_warn_level?: number;
+    battery_ok_level?: number;
+    extra_badges?: ExtraBadge[];
+}
+
+/** What the battery and extra badges need from the card that shows them. */
+export interface BadgeHost extends HTMLElement {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    _hass?: any;
+    config?: BadgeConfig;
+    openCareDialog(badge: ExtraBadge): void;
+}
 
 export interface CareEntry {
     key: string;
@@ -62,6 +81,30 @@ export const renderCareInfo = (card: FlowerCard): TemplateResult => {
     `;
 };
 
+/** The care-info badge's popup: the chosen care fields of the plant, or a note when it has none. */
+export const renderCareDialog = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    hass: any,
+    attributes: Record<string, unknown> | undefined,
+    fields: string[],
+    title: string,
+    onClosed: () => void,
+): HTMLTemplateResult => {
+    const language = getHassLanguage(hass);
+    const entries = selectCareInfo(attributes, fields, language);
+    return html`
+        <ha-dialog
+            open
+            header-title="${title}"
+            @closed="${() => onClosed()}"
+        >
+            ${entries.length > 0
+                ? html`<div class="care-info care-info--dialog">${renderCareItems(entries)}</div>`
+                : html`<div class="care-info-empty">${localize({ language }, 'no_care_info')}</div>`}
+        </ha-dialog>
+    `;
+};
+
 /** Discriminator value for the care-info badge (extra_badges: - type: care_info). */
 export const CARE_BADGE_TYPE = 'care_info';
 
@@ -92,10 +135,12 @@ export const careBadgeVisual = (
     tip: badge.title ?? localize({ language }, 'care'),
 });
 
-export const renderCareBadge = (card: FlowerCard, badge: ExtraBadge): TemplateResult => {
+export const renderCareBadge = (card: BadgeHost, badge: ExtraBadge): TemplateResult => {
     const { icon, color, tip } = careBadgeVisual(badge, getHassLanguage(card._hass));
+    const open = () => card.openCareDialog(badge);
     return html`
-        <div class="extra-badge tooltip" @click="${(e: Event) => { e.stopPropagation(); card.openCareDialog(badge); }}">
+        <div class="extra-badge tooltip" role="button" tabindex="0" aria-label="${tip}"
+            @click="${(e: Event) => { e.stopPropagation(); open(); }}" @keydown="${onActivateKey(open)}">
             <div class="tip" style="text-align:center;">${tip}</div>
             <ha-icon .icon="${icon}" style="color: ${color}"></ha-icon>
         </div>
@@ -112,7 +157,36 @@ export const isPpfdUnit = (unit: string | undefined | null): boolean => {
     return lowerUnit.includes('mol');
 };
 
-export const renderBattery = (card: FlowerCard) => {
+const BATTERY_ICONS: { threshold: number; icon: string }[] = [
+    { threshold: 90, icon: "mdi:battery" },
+    { threshold: 80, icon: "mdi:battery-90" },
+    { threshold: 70, icon: "mdi:battery-80" },
+    { threshold: 60, icon: "mdi:battery-70" },
+    { threshold: 50, icon: "mdi:battery-60" },
+    { threshold: 40, icon: "mdi:battery-50" },
+    { threshold: 30, icon: "mdi:battery-40" },
+    { threshold: 20, icon: "mdi:battery-30" },
+    { threshold: 10, icon: "mdi:battery-20" },
+    { threshold: 0, icon: "mdi:battery-10" },
+];
+const BATTERY_EMPTY_ICON = "mdi:battery-alert-variant-outline";
+
+/** The battery badge's icon and theme colour for a charge in percent. */
+export const batteryLevel = (state: number, warnLevel: number, okLevel: number): { icon: string; color: string } => {
+    const level = BATTERY_ICONS.find(({ threshold }) => state > threshold);
+    const icon = level === undefined ? BATTERY_EMPTY_ICON : level.icon;
+    let color: string;
+    if (state >= okLevel) {
+        color = "var(--success-color, #43a047)";
+    } else if (state >= warnLevel) {
+        color = "var(--warning-color, #ffa600)";
+    } else {
+        color = "var(--error-color, #db4437)";
+    }
+    return { icon, color };
+};
+
+export const renderBattery = (card: BadgeHost) => {
     const config = card.config;
     if(!config?.battery_sensor) return html``;
     const batterySensor = config.battery_sensor;
@@ -121,42 +195,19 @@ export const renderBattery = (card: FlowerCard) => {
     if(!battery_sensor) return html``;
 
     const state = parseInt(battery_sensor.state);
-    const warnLevel = config.battery_warn_level ?? 20;
-    const okLevel = config.battery_ok_level ?? 40;
+    const { icon, color } = batteryLevel(state, config.battery_warn_level ?? 20, config.battery_ok_level ?? 40);
 
-    const getColor = (threshold: number): string => {
-        if (threshold >= okLevel) return "green";
-        if (threshold >= warnLevel) return "orange";
-        return "red";
-    };
-
-    const levels = [
-        { threshold: 90, icon: "mdi:battery" },
-        { threshold: 80, icon: "mdi:battery-90" },
-        { threshold: 70, icon: "mdi:battery-80" },
-        { threshold: 60, icon: "mdi:battery-70" },
-        { threshold: 50, icon: "mdi:battery-60" },
-        { threshold: 40, icon: "mdi:battery-50" },
-        { threshold: 30, icon: "mdi:battery-40" },
-        { threshold: 20, icon: "mdi:battery-30" },
-        { threshold: 10, icon: "mdi:battery-20" },
-        { threshold: 0, icon: "mdi:battery-10" },
-        { threshold: -Infinity, icon: "mdi:battery-alert-variant-outline" },
-    ];
-
-    const level = levels.find(({ threshold }) => state > threshold) || { threshold: -Infinity, icon: "mdi:battery-alert-variant-outline" };
-    const icon = level.icon;
-    const color = getColor(state);
-
+    const open = () => moreInfo(card, batterySensor);
     return html`
-        <div class="battery tooltip" @click="${(e: Event) => { e.stopPropagation(); moreInfo(card, batterySensor)}}">
+        <div class="battery tooltip" role="button" tabindex="0" aria-label="${state}%"
+            @click="${(e: Event) => { e.stopPropagation(); open(); }}" @keydown="${onActivateKey(open)}">
             <div class="tip" style="text-align:center;">${state}%</div>
             <ha-icon .icon="${icon}" style="color: ${color}"></ha-icon>
         </div>
     `;
 }
 
-export const renderExtraBadge = (card: FlowerCard, badge: ExtraBadge) => {
+export const renderExtraBadge = (card: BadgeHost, badge: ExtraBadge) => {
     // Care info badge - opens a dialog with care details
     if (isCareBadge(badge)) {
         return renderCareBadge(card, badge);
@@ -286,17 +337,12 @@ export const renderExtraBadge = (card: FlowerCard, badge: ExtraBadge) => {
                 displayValue = String(attrValue);
             }
         } else {
-            // Use formatEntityAttributeValue if available, otherwise stringify
-            if (card._hass.formatEntityAttributeValue) {
-                displayValue = card._hass.formatEntityAttributeValue(entity, badge.attribute);
-            } else {
-                displayValue = String(attrValue);
-            }
+            displayValue = card._hass.formatEntityAttributeValue(entity, badge.attribute);
         }
     } else {
         // Handle state display
         tooltipLabel = friendlyName;
-        displayValue = isBinarySensor ? state : card._hass.formatEntityState(entity);
+        displayValue = card._hass.formatEntityState(entity);
     }
 
     // format: relative shows a timestamp as days, e.g. "6 d ago"
@@ -316,8 +362,10 @@ export const renderExtraBadge = (card: FlowerCard, badge: ExtraBadge) => {
     // Build tooltip text
     const tooltipText = `${tooltipLabel}: ${displayValue}${next ? ` · ${next.text}` : ''}`;
 
+    const open = () => handleBadgeTap(card, badge, badgeEntity);
     return html`
-        <div class="extra-badge tooltip${next ? ' two-line' : ''}" @click="${(e: Event) => { e.stopPropagation(); handleBadgeTap(card, badge, badgeEntity)}}">
+        <div class="extra-badge tooltip${next ? ' two-line' : ''}" role="button" tabindex="0" aria-label="${tooltipText}"
+            @click="${(e: Event) => { e.stopPropagation(); open(); }}" @keydown="${onActivateKey(open)}">
             <div class="tip" style="text-align:center;">${tooltipText}</div>
             <ha-icon .icon="${icon}" style="color: ${color}"></ha-icon>
             ${next && badge.next_primary
@@ -327,7 +375,7 @@ export const renderExtraBadge = (card: FlowerCard, badge: ExtraBadge) => {
     `;
 }
 
-export const renderExtraBadges = (card: FlowerCard) => {
+export const renderExtraBadges = (card: BadgeHost) => {
     const extraBadges = card.config?.extra_badges;
     if (!extraBadges || extraBadges.length === 0) {
         return html``;
@@ -335,6 +383,10 @@ export const renderExtraBadges = (card: FlowerCard) => {
 
     return extraBadges.map(badge => renderExtraBadge(card, badge));
 }
+
+// HA's own formatter writes durations and money with their unit, which the bar shows separately.
+const formatBarValue = (card: FlowerCard, state: HassEntity): string =>
+    formatStateNumber(state, card._hass.locale, card._hass.entities[state.entity_id]?.display_precision);
 
 export const renderAttributes = (card: FlowerCard): TemplateResult[] => {
     const displayed: DisplayedAttributes = {};
@@ -348,7 +400,9 @@ export const renderAttributes = (card: FlowerCard): TemplateResult[] => {
                     const { max, min, current, icon, sensor } = result[elem];
                     const entityState = card._hass.states[sensor];
                     if (!entityState) continue;
-                    const display_state = card._hass.formatEntityState(entityState).replace(/[^\d,.+-]/g, "");
+                    const display_state = Number.isNaN(numericState(entityState))
+                        ? ""
+                        : formatBarValue(card, entityState);
                     // Get unit from entity state attributes (respects user customizations)
                     const unit_of_measurement = entityState?.attributes?.unit_of_measurement || result[elem].unit_of_measurement || "";
                     const limits: Limits = { max: Number(max), min: Number(min) };
@@ -368,7 +422,13 @@ export const renderAttributes = (card: FlowerCard): TemplateResult[] => {
         }
     }
 
-    return renderAttributeChunks(card, displayed);
+    const extraBars = extraBarAttributes(
+        card.config?.extra_bars ?? [],
+        card._hass.states,
+        (state) => formatBarValue(card, state),
+        (state) => entityDisplayName(card._hass, state),
+    );
+    return renderAttributeChunks(card, { ...displayed, ...extraBars });
 }
 
 const DLI_UNIT = html`<math style="display: inline-grid;" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mfrac><mrow><mn>mol</mn></mrow><mrow><mn>d</mn><mn>⋅</mn><msup><mn>m</mn><mn>2</mn></msup></mrow></mfrac></mrow></math>`;
@@ -390,7 +450,7 @@ export const renderAttribute = (card: FlowerCard, attr: DisplayedAttribute) => {
     const pct = useLinear
         ? 100 * Math.max(0, Math.min(1, (val - min) / (max - min)))
         : 100 * Math.max(0, Math.min(1, (Math.log(val) - Math.log(min)) / (Math.log(max) - Math.log(min))));
-    const translatedName = localizeReading(card._hass, attr.name);
+    const translatedName = attr.label ?? localizeReading(card._hass, attr.name);
     const toolTip = aval
         ? html`${translatedName}: ${val} ${unitTooltip}<br>(${min} ~ ${max} ${unitTooltip})`
         : card._hass.localize('state.default.unavailable');
@@ -406,8 +466,11 @@ export const renderAttribute = (card: FlowerCard, attr: DisplayedAttribute) => {
     // bar can leave room for it (see .has-units in styles.ts).
     const attributeCssClass = `attribute tooltip ${useFullWidth ? 'width-100' : ''}${useFullWidth && showUnits ? ' has-units' : ''}${showLimits ? ' has-limits' : ''}`;
 
+    const open = () => handleBarTap(card, attr.name, attr.sensor);
+    const ariaLabel = aval ? `${translatedName}: ${display_val} ${unitTooltip}` : `${translatedName}: ${card._hass.localize('state.default.unavailable')}`;
     return html`
-        <div class="${attributeCssClass}" @click="${() => handleBarTap(card, attr.name, attr.sensor)}">
+        <div class="${attributeCssClass}" role="button" tabindex="0" aria-label="${ariaLabel}"
+            @click="${open}" @keydown="${onActivateKey(open)}">
             <div class="tip" style="text-align:center;">${toolTip}</div>
             <ha-icon .icon="${icon}"></ha-icon>
             <div class="meter red">
