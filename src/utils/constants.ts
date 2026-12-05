@@ -1,4 +1,5 @@
 import { localize } from '../localize/localize';
+import { RowKey, SHOW_CARE_ROWS } from '../care/model';
 
 // A selectable option (label/value pair) for the card's config-form selectors.
 export interface DropdownOption {
@@ -7,6 +8,14 @@ export interface DropdownOption {
 }
 
 export const CARD_NAME = "flower-card";
+export const CARE_CARD_NAME = "flower-care-card";
+export const AGENDA_CARD_NAME = "flower-care-agenda";
+
+const README_URL = "https://github.com/Olen/lovelace-flower-card";
+export const CARD_DOCUMENTATION_URL = README_URL;
+export const CARE_CARD_DOCUMENTATION_URL = `${README_URL}#-flower-care-card`;
+// GitHub keeps the emoji's invisible variation selector in the heading's anchor
+export const AGENDA_CARD_DOCUMENTATION_URL = `${README_URL}#\uFE0F-flower-care-agenda`;
 
 export const default_show_bars = [
     "moisture",
@@ -44,10 +53,25 @@ export const getCareFields = (language = 'en'): DropdownOption[] => [
 
 export const careFields: DropdownOption[] = getCareFields('en');
 
+// The flower care card's show_care values, in row order
+export const getCareAreaFields = (language = 'en'): DropdownOption[] =>
+  SHOW_CARE_ROWS.map((entry) => ({ label: localize({ language }, entry.value), value: entry.value }));
+
 export const careIcons: Record<string, string> = {
   care_watering: 'mdi:watering-can-outline',
   care_sunlight: 'mdi:white-balance-sunny',
   care_soil: 'mdi:shovel',
   care_pruning: 'mdi:content-cut',
   care_fertilization: 'mdi:bottle-tonic-outline',
+};
+
+export const TASK_ICON = 'mdi:clipboard-check-outline';
+
+export const careRowIcons: Record<RowKey, string> = {
+  water: careIcons.care_watering,
+  fertilize: careIcons.care_fertilization,
+  repot: 'mdi:pot-mix-outline',
+  prune: careIcons.care_pruning,
+  light: careIcons.care_sunlight,
+  soil: careIcons.care_soil,
 };

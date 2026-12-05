@@ -6,20 +6,24 @@ on:
     workflows: ["Test & Lint"]
     types: [completed]
     branches: [main]
+  # Retry a release whose automatic run failed; the tag check still stops a second release
+  workflow_dispatch:
 
 permissions:
   contents: write
-  pull-requests: write
 
 jobs:
   release:
     name: "Create Release"
     runs-on: "ubuntu-latest"
-    # Only after Test & Lint succeeds on a push to this repository (a fork's branch can also be named main)
+    # Only after Test & Lint succeeds on a push to this repository (a fork's branch can also be named main),
+    # or when started by hand on main
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     steps:
       - name: "✏️ Checkout code"
         uses: actions/checkout@v7
@@ -31,7 +35,9 @@ jobs:
         id: check_package
         run: |
           BEFORE_SHA=$(git rev-parse HEAD~1 2>/dev/null || echo "")
-          if [ -z "$BEFORE_SHA" ]; then
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+          elif [ -z "$BEFORE_SHA" ]; then
             echo "changed=true" >> $GITHUB_OUTPUT
           else
             CHANGED=$(git diff --name-only $BEFORE_SHA HEAD -- 'package.json' | wc -l)
@@ -41,6 +47,8 @@ jobs:
               echo "changed=false" >> $GITHUB_OUTPUT
             fi
           fi
+        env:
+          EVENT: ${{ github.event_name }}
 
       - name: "🏷️ Get version tag"
         id: set_var
@@ -83,25 +91,31 @@ jobs:
           fi
         if: steps.check_package.outputs.changed == 'true' && steps.check_tag.outputs.exists != 'true'
 
-      - name: "🔀 Create PR with built files"
+      - name: "🔀 Push built files to main"
         run: |
-          BRANCH_NAME="build/v${{ env.COMPONENT_VERSION }}"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH_NAME"
-          git add flower-card.js flower-card.js.gz
-          git commit -m "Build flower-card.js for v${{ env.COMPONENT_VERSION }} [skip ci]"
-          git push origin "$BRANCH_NAME"
-          gh pr create --title "Build flower-card.js for v${{ env.COMPONENT_VERSION }}" \
-            --body "Auto-generated PR to update built files for release v${{ env.COMPONENT_VERSION }}
-
-          [skip ci]" \
-            --base main \
-            --head "$BRANCH_NAME" \
-            --label release
-          gh pr merge "$BRANCH_NAME" --merge --admin --delete-branch
+          git add flower-card.js flower-card.js.gz flower-card.js.LICENSE.txt
+          if ! git diff --quiet; then
+            echo "The build changed files it should not:"
+            git status --short
+            exit 1
+          fi
+          git commit -m "Build flower-card.js for v${VERSION} [skip ci]"
+          git fetch origin main
+          git rebase FETCH_HEAD
+          # The deploy key may bypass main's required checks; GITHUB_TOKEN may not.
+          # It is loaded only here, after npm ci and the build have run.
+          KEY="$RUNNER_TEMP/deploy_key"
+          install -m 600 /dev/null "$KEY"
+          printf '%s\n' "$DEPLOY_KEY" > "$KEY"
+          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes" \
+            git push "git@github.com:${GITHUB_REPOSITORY}.git" HEAD:main
+          rm -f "$KEY"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ env.COMPONENT_VERSION }}
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
         if: steps.check_package.outputs.changed == 'true' && steps.check_tag.outputs.exists != 'true' && steps.check_build.outputs.changed == 'true'
 
       - name: "🏷️ Create new tag"
