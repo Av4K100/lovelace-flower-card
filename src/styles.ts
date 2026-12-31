@@ -121,6 +121,43 @@ ha-card > .header > #name {
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+/* Fork: on phones the badges take most of the line, which split names mid-word
+   when a word was too long to fit. Give the name and species the space beside the picture
+   and put the badges on their own line underneath. */
+@media (max-width: 600px) {
+  ha-card > .header:not(.no-image) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto;
+  }
+  ha-card > .header:not(.no-image)::after {
+    content: none;
+  }
+  ha-card > .header:not(.no-image) > img {
+    grid-column: 1;
+    grid-row: 1 / 3;
+  }
+  ha-card > .header:not(.no-image) > #name,
+  ha-card > .header:not(.no-image) > #species {
+    grid-column: 2;
+    margin-left: 0;
+    margin-right: 8px;
+  }
+  ha-card > .header:not(.no-image) > #name {
+    grid-row: 1;
+    overflow-wrap: break-word;
+  }
+  ha-card > .header:not(.no-image) > #species {
+    grid-row: 2;
+  }
+  ha-card > .header:not(.no-image) > #battery {
+    grid-column: 1 / 3;
+    grid-row: 3;
+    justify-self: end;
+    margin-top: 4px;
+    margin-bottom: 4px;
+  }
+}
 .header-compact > #name {
   font-weight: bold;
   width: 100%;
